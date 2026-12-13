@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Keep sample files byte-identical on every OS so their hashes match
+test_folder/* -text
