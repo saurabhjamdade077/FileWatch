@@ -1,0 +1,35 @@
+{
+  "algorithm": "sha256",
+  "files": {
+    "file1.txt": {
+      "hash": "54545973cd6ce5f46b89336ef5044d17f6ae7b3cf88978ed6533743161d69ef8",
+      "size": 16,
+      "mtime": 1797156185.154374
+    },
+    "file2.txt": {
+      "hash": "2f797dac1019c591f4d1c99eba0ef9fa03f6bb3c9d7130be755b873aeafd27ba",
+      "size": 25,
+      "mtime": 1797153618.2155328
+    },
+    "file3.txt": {
+      "hash": "61e1e47d533ca197c872c00f81fb0bd3db78cc264ca1d9b3b1734113f1ce6c00",
+      "size": 25,
+      "mtime": 1797153618.239166
+    },
+    "file4.txt": {
+      "hash": "3aad4569081f0e0c0dc7b414cd7da8f3c1e313334a5bfb2bf7407e4ae8909f1a",
+      "size": 22,
+      "mtime": 1797153618.2487292
+    },
+    "file5.txt": {
+      "hash": "f13235a8608530adb18c62238b51f8007442a65a5578775008ef0e2622c42d6e",
+      "size": 17,
+      "mtime": 1797153618.2587738
+    },
+    "file6.txt": {
+      "hash": "35fb7cc2337d10d618a1bad35c7a9e957c213f00d0ed32f2454b2a99a971c0d8",
+      "size": 20,
+      "mtime": 1797153618.2260945
+    }
+  }
+}
