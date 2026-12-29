@@ -1,19 +1,24 @@
+import errno
 import hashlib
 import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import filewatch
 from filewatch import (
     build_snapshot,
     compare_snapshots,
     hash_file,
+    load_ignore_patterns,
     main,
     save_baseline,
+    watch_folder,
 )
 
 
@@ -237,6 +242,189 @@ def test_empty_folder_and_invalid_mtime_formatting(tmp_path, capsys):
     output = capsys.readouterr().out
     assert "Deleted (1):" in output
     assert "gone.txt" in output
+
+
+def test_watch_detects_changes_logs_and_alerts(tmp_path, capsys):
+    folder = tmp_path / "watched"
+    folder.mkdir()
+    target = folder / "notes.txt"
+    target.write_text("v1", encoding="utf-8")
+    baseline_file = tmp_path / "baseline.json"
+    log_file = tmp_path / "filewatch.log"
+
+    assert main(["baseline", str(folder), "-b", str(baseline_file)]) == 0
+    capsys.readouterr()
+
+    # Edit file before cycle 1, then leave unchanged for cycle 2
+    target.write_text("v2-updated", encoding="utf-8")
+    sleep_calls = []
+
+    def fake_sleep(seconds):
+        sleep_calls.append(seconds)
+
+    rc = watch_folder(
+        folder,
+        baseline_path=baseline_file,
+        interval=0.5,
+        log_path=log_file,
+        sleep_fn=fake_sleep,
+        max_cycles=2,
+        use_color=True,
+    )
+    assert rc == 0
+    assert sleep_calls == [0.5]
+
+    out = capsys.readouterr().out
+    assert out.count("[ALERT ") == 1
+    assert "\033[" in out
+    assert "notes.txt" in out
+
+    log_text = log_file.read_text(encoding="utf-8")
+    assert "MODIFIED notes.txt" in log_text
+    assert "2 -> 10 bytes" in log_text
+
+
+def test_watch_ignores_patterns_from_config(tmp_path, capsys):
+    folder = tmp_path / "watched"
+    (folder / ".git").mkdir(parents=True)
+    (folder / "keep.txt").write_text("ok", encoding="utf-8")
+    (folder / "scratch.tmp").write_text("temp1", encoding="utf-8")
+    (folder / ".git" / "HEAD").write_text("ref: main", encoding="utf-8")
+
+    config_file = tmp_path / "config.json"
+    config_file.write_text(json.dumps({"ignore": ["*.tmp", ".git"]}), encoding="utf-8")
+    baseline_file = tmp_path / "baseline.json"
+    log_file = tmp_path / "filewatch.log"
+
+    assert main(["baseline", str(folder), "-b", str(baseline_file), "-c", str(config_file)]) == 0
+    capsys.readouterr()
+
+    # Modify ignored files and add a new ignored file; watch should not alert
+    (folder / "scratch.tmp").write_text("temp2", encoding="utf-8")
+    (folder / "another.tmp").write_text("ignored", encoding="utf-8")
+    (folder / ".git" / "index").write_text("ignored", encoding="utf-8")
+
+    patterns = load_ignore_patterns(config_file)
+    rc = watch_folder(
+        folder,
+        baseline_path=baseline_file,
+        interval=1.0,
+        ignore_patterns=patterns,
+        log_path=log_file,
+        sleep_fn=lambda _: None,
+        max_cycles=1,
+        use_color=False,
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[ALERT" not in out
+    assert "ADDED" not in log_file.read_text(encoding="utf-8")
+
+
+def test_watch_handles_permission_error_and_disappeared_file(tmp_path, capsys, monkeypatch):
+    folder = tmp_path / "watched"
+    folder.mkdir()
+    (folder / "keep.txt").write_text("safe", encoding="utf-8")
+    locked = folder / "locked.txt"
+    locked.write_text("secret", encoding="utf-8")
+    vanished = folder / "vanished.txt"
+    vanished.write_text("gone-mid-scan", encoding="utf-8")
+
+    baseline_file = tmp_path / "baseline.json"
+    log_file = tmp_path / "filewatch.log"
+    assert main(["baseline", str(folder), "-b", str(baseline_file)]) == 0
+    capsys.readouterr()
+
+    real_hash = filewatch._hash_file_with_error
+
+    def flaky_hash(path, algorithm="sha256"):
+        if Path(path).name == "locked.txt":
+            return None, PermissionError(errno.EACCES, "Permission denied", str(path))
+        if Path(path).name == "vanished.txt":
+            return None, FileNotFoundError(errno.ENOENT, "No such file", str(path))
+        return real_hash(path, algorithm)
+
+    monkeypatch.setattr(filewatch, "_hash_file_with_error", flaky_hash)
+
+    rc = watch_folder(
+        folder,
+        baseline_path=baseline_file,
+        interval=1.0,
+        log_path=log_file,
+        sleep_fn=lambda _: None,
+        max_cycles=1,
+        use_color=False,
+    )
+    assert rc == 0
+
+    out = capsys.readouterr().out
+    # locked.txt must NOT be falsely reported as deleted, whereas vanished.txt was deleted
+    assert "locked.txt" not in out
+    assert "vanished.txt" in out
+
+    log_text = log_file.read_text(encoding="utf-8")
+    assert "Cannot read locked.txt" in log_text
+    assert "File disappeared during scan: vanished.txt" in log_text
+    assert "DELETED vanished.txt" in log_text
+
+
+def test_watch_exits_cleanly_on_ctrl_c(tmp_path, capsys, monkeypatch):
+    folder = tmp_path / "watched"
+    folder.mkdir()
+    (folder / "a.txt").write_text("hello", encoding="utf-8")
+    baseline_file = tmp_path / "baseline.json"
+    log_file = tmp_path / "filewatch.log"
+
+    assert main(["baseline", str(folder), "-b", str(baseline_file)]) == 0
+    capsys.readouterr()
+
+    def raise_ctrl_c(_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(time, "sleep", raise_ctrl_c)
+
+    rc = main(["watch", str(folder), "-b", str(baseline_file), "-l", str(log_file), "-i", "1"])
+    assert rc == 0
+
+    out = capsys.readouterr().out
+    assert "Monitor stopped cleanly." in out
+    assert "stopped by user" in log_file.read_text(encoding="utf-8")
+
+
+def test_hmac_signed_baseline_detects_tampering(tmp_path, capsys):
+    folder = tmp_path / "watched"
+    folder.mkdir()
+    (folder / "a.txt").write_text("trusted", encoding="utf-8")
+    baseline_file = tmp_path / "baseline.json"
+    key_file = tmp_path / "filewatch.key"
+    key_file.write_text("super-secret-signing-key", encoding="utf-8")
+    log_file = tmp_path / "filewatch.log"
+
+    assert main(["baseline", str(folder), "-b", str(baseline_file), "--key-file", str(key_file)]) == 0
+    assert "HMAC-signed" in capsys.readouterr().out
+
+    assert main(["check", str(folder), "-b", str(baseline_file), "--key-file", str(key_file)]) == 0
+    assert "No changes detected." in capsys.readouterr().out
+
+    # Tamper with the stored hash inside baseline.json
+    tampered = json.loads(baseline_file.read_text(encoding="utf-8"))
+    tampered["files"]["a.txt"]["hash"] = "0" * 64
+    baseline_file.write_text(json.dumps(tampered), encoding="utf-8")
+
+    assert main(["check", str(folder), "-b", str(baseline_file), "--key-file", str(key_file)]) == 1
+    assert "tampering detected" in capsys.readouterr().out.lower()
+
+    rc = watch_folder(
+        folder,
+        baseline_path=baseline_file,
+        log_path=log_file,
+        hmac_key=b"super-secret-signing-key",
+        sleep_fn=lambda _: None,
+        max_cycles=1,
+        use_color=False,
+    )
+    assert rc == 1
+    assert "tampering detected" in capsys.readouterr().out.lower()
 
 
 if __name__ == "__main__":

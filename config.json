@@ -1,0 +1,13 @@
+{
+  "ignore": [
+    "*.tmp",
+    "*.swp",
+    "*.pyc",
+    "__pycache__",
+    ".git",
+    ".pytest_cache",
+    "filewatch.log",
+    "baseline.json",
+    "config.json"
+  ]
+}
